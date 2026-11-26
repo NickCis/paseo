@@ -24,6 +24,7 @@ import {
   normalizeDomTerminalKey,
   normalizeTerminalTransportKey,
   resolveMacTerminalEditingShortcut,
+  resolveTerminalClipboardShortcut,
   shouldInterceptDomTerminalKey,
 } from "@/utils/terminal-keys";
 import { createTerminalLocalFileLinkProvider } from "../local-links/terminal-local-link-provider";
@@ -37,7 +38,7 @@ import type {
   TerminalReplayCommitResult,
   TerminalResizeEvent,
 } from "@/components/terminal-emulator-contract";
-import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
+import { resolveTerminalFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
 import { isMacUserAgent } from "@/utils/mac-user-agent";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "./terminal-font";
 import { imageExtension, readTerminalFile, type TerminalFile } from "../file-paste";
@@ -95,6 +96,7 @@ export function createTerminalResizeEvent(input: {
 
 interface TerminalEmulatorRuntimeDisposables {
   disposeInput: () => void;
+  disposeSelectionChange: () => void;
   disconnectResizeObserver: () => void;
   removeWindowResize: () => void;
   removeWindowFocus: () => void;
@@ -183,6 +185,13 @@ function rejectUnavailableClipboard(): Promise<never> {
   return Promise.reject(new Error("Clipboard API is unavailable"));
 }
 
+export interface TerminalEmulatorRuntimeOptions {
+  isMac?: boolean;
+  /** When true, claim Ctrl+C/V/F for clipboard/find. Default true (historical). */
+  overrideControlSequences?: boolean;
+  clipboard?: TerminalClipboard;
+}
+
 const browserClipboard: TerminalClipboard = {
   isAvailable: () => !!getBrowserClipboard(),
   readText: () => getBrowserClipboard()?.readText() ?? rejectUnavailableClipboard(),
@@ -225,10 +234,15 @@ function applyCharacterWidths(terminal: Terminal, widths: TerminalCharacterWidth
 }
 
 export class TerminalEmulatorRuntime {
-  constructor(
-    private readonly options: FindShortcutPlatform = { isMac: isMacUserAgent() },
-    private readonly clipboard: TerminalClipboard = browserClipboard,
-  ) {}
+  private readonly options: FindShortcutPlatform;
+  private overrideControlSequences: boolean;
+  private readonly clipboard: TerminalClipboard;
+
+  constructor(options: TerminalEmulatorRuntimeOptions = {}) {
+    this.options = { isMac: options.isMac ?? isMacUserAgent() };
+    this.overrideControlSequences = options.overrideControlSequences ?? true;
+    this.clipboard = options.clipboard ?? browserClipboard;
+  }
 
   private callbacks: TerminalEmulatorRuntimeCallbacks = {};
   private pendingModifiers: PendingTerminalModifiers = {
@@ -236,6 +250,9 @@ export class TerminalEmulatorRuntime {
     shift: false,
     alt: false,
   };
+  // Shift+Insert pastes the most recent terminal selection. xterm clears the live
+  // selection on paste, so keep the text to make repeated presses behave like PRIMARY.
+  private lastSelection = "";
   private characterWidths: TerminalCharacterWidths = "graphemes";
   private allowPaste = true;
   private terminal: Terminal | null = null;
@@ -340,6 +357,78 @@ export class TerminalEmulatorRuntime {
     this.refreshVisibleRows();
   }
 
+  setOverrideControlSequences(input: { overrideControlSequences: boolean }): void {
+    this.overrideControlSequences = input.overrideControlSequences;
+  }
+
+  private async pasteFromClipboard(terminal: Pick<Terminal, "paste">): Promise<void> {
+    const text = await this.clipboard.readText().catch(() => "");
+    if (text) {
+      terminal.paste(text);
+    }
+  }
+
+  private handleClipboardShortcut(
+    event: KeyboardEvent,
+    terminal: Pick<Terminal, "hasSelection" | "getSelection" | "paste">,
+  ): boolean {
+    if (this.options.isMac) {
+      return false;
+    }
+
+    const clipboardAction = resolveTerminalClipboardShortcut({
+      key: event.key,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+      overrideControlSequences: this.overrideControlSequences,
+    });
+
+    // Without the Clipboard API (e.g. plain http on a LAN address), the browser's native
+    // copy/paste events still fire and xterm handles them, so leave the default action.
+    const clipboardAvailable = this.clipboard.isAvailable?.() ?? true;
+
+    // Copy only when text is selected; without a selection the chord falls through to xterm.
+    if (clipboardAction === "copy" && terminal.hasSelection()) {
+      event.preventDefault();
+      if (clipboardAvailable) {
+        void this.clipboard.writeText(terminal.getSelection());
+      }
+      return true;
+    }
+
+    if (clipboardAction === "paste-selection") {
+      event.preventDefault();
+      if (!this.allowPaste) {
+        return true;
+      }
+      const selectedText = terminal.hasSelection() ? terminal.getSelection() : "";
+      if (selectedText) {
+        this.lastSelection = selectedText;
+      }
+      if (this.lastSelection) {
+        terminal.paste(this.lastSelection);
+      } else if (clipboardAvailable) {
+        void this.pasteFromClipboard(terminal);
+      }
+      return true;
+    }
+
+    if (clipboardAction === "paste") {
+      event.preventDefault();
+      if (!this.allowPaste) {
+        return true;
+      }
+      if (clipboardAvailable) {
+        this.pasteClipboard(terminal);
+      }
+      return true;
+    }
+
+    return false;
+  }
+
   private loadSearchAddon(terminal: Terminal): void {
     const searchAddon = new SearchAddon({ highlightLimit: FIND_HIGHLIGHT_LIMIT });
     terminal.loadAddon(searchAddon);
@@ -381,6 +470,10 @@ export class TerminalEmulatorRuntime {
 
       if (this.handleFindShortcut(event)) return false;
 
+      if (this.handleClipboardShortcut(event, terminal)) {
+        return false;
+      }
+
       if (
         !this.options.isMac &&
         event.ctrlKey &&
@@ -388,7 +481,7 @@ export class TerminalEmulatorRuntime {
         !event.altKey &&
         !event.metaKey
       ) {
-        return !this.handleCtrlClipboardShortcut(terminal, event);
+        return true;
       }
 
       if (this.maybeSendMacEditingShortcut(terminal, event)) {
@@ -437,42 +530,13 @@ export class TerminalEmulatorRuntime {
     });
   }
 
-  /** Returns true when a non-Mac Ctrl+C / Ctrl+V clipboard shortcut was handled. */
-  private handleCtrlClipboardShortcut(
-    terminal: Pick<Terminal, "hasSelection" | "getSelection" | "paste">,
-    event: KeyboardEvent,
-  ): boolean {
-    const key = event.key.toLowerCase();
-    // Without the Clipboard API (e.g. plain http on a LAN address), the browser's native
-    // copy/paste events still fire and xterm handles them, so leave the default action.
-    const clipboardAvailable = this.clipboard.isAvailable?.() ?? true;
-
-    // Ctrl+C: copy selection to clipboard if text is selected, otherwise let xterm send SIGINT
-    if (key === "c" && terminal.hasSelection()) {
-      if (clipboardAvailable) {
-        void this.clipboard.writeText(terminal.getSelection());
-      }
-      return true;
-    }
-
-    // Ctrl+V: paste clipboard text, or the clipboard image when there is no text
-    if (key === "v") {
-      if (!this.allowPaste) {
-        event.preventDefault();
-        return true;
-      }
-      if (clipboardAvailable) {
-        event.preventDefault();
-        this.pasteClipboard(terminal);
-      }
-      return true;
-    }
-
-    return false;
-  }
-
   private handleFindShortcut(event: KeyboardEvent): boolean {
-    if (!isFindShortcut(event, this.options) || !this.callbacks.onFindRequest) return false;
+    if (
+      !resolveTerminalFindShortcut(event, this.options, this.overrideControlSequences) ||
+      !this.callbacks.onFindRequest
+    ) {
+      return false;
+    }
     event.preventDefault();
     event.stopPropagation();
     this.callbacks.onFindRequest();
@@ -763,6 +827,12 @@ export class TerminalEmulatorRuntime {
       this.callbacks.onInput?.(data);
     });
 
+    const selectionChangeDisposable = terminal.onSelectionChange(() => {
+      if (terminal.hasSelection()) {
+        this.lastSelection = terminal.getSelection();
+      }
+    });
+
     this.attachKeyEventHandler(terminal);
 
     // Cmd+V and context-menu paste arrive as DOM paste events. Suppress all pastes
@@ -861,6 +931,9 @@ export class TerminalEmulatorRuntime {
       disposeInput: () => {
         inputDisposable.dispose();
       },
+      disposeSelectionChange: () => {
+        selectionChangeDisposable.dispose();
+      },
       disconnectResizeObserver: () => {
         resizeObserver.disconnect();
       },
@@ -918,6 +991,7 @@ export class TerminalEmulatorRuntime {
 
     this.cleanup = () => {
       disposables.disposeInput();
+      disposables.disposeSelectionChange();
       disposables.disconnectResizeObserver();
       disposables.removeWindowResize();
       disposables.removeWindowFocus();
@@ -1186,6 +1260,7 @@ export class TerminalEmulatorRuntime {
       window.__paseoTerminal = undefined;
     }
     this.terminal = null;
+    this.lastSelection = "";
     this.searchAddon = null;
     this.findQuery = "";
     this.findResult = { resultIndex: -1, resultCount: 0 };

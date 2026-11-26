@@ -1,5 +1,7 @@
 export interface TerminalFindShortcutInput {
   active: boolean;
+  /** When true, Ctrl+F opens Find off macOS; when false, Ctrl+Shift+F does. */
+  overrideControlSequences?: boolean;
   /** Returns false when Find cannot open, so the key keeps its default action. */
   onShortcut(): boolean;
 }

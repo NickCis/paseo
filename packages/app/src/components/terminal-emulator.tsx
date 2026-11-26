@@ -46,6 +46,7 @@ export default function TerminalEmulator({
   testId = "terminal-surface",
   terminalTheme,
   scrollbackLines,
+  overrideControlSequences = true,
   characterWidths,
   allowPaste = true,
   fontFamily,
@@ -82,6 +83,8 @@ export default function TerminalEmulator({
   const fontSizeRef = useRef(fontSize);
   const scrollbackLinesRef = useRef(scrollbackLines);
   scrollbackLinesRef.current = scrollbackLines;
+  const overrideControlSequencesRef = useRef(overrideControlSequences);
+  overrideControlSequencesRef.current = overrideControlSequences;
   const characterWidthsRef = useRef(characterWidths);
   characterWidthsRef.current = characterWidths;
   const allowPasteRef = useRef(allowPaste);
@@ -176,6 +179,10 @@ export default function TerminalEmulator({
   useEffect(() => {
     runtimeRef.current?.setScrollback({ lines: scrollbackLines });
   }, [scrollbackLines]);
+
+  useEffect(() => {
+    runtimeRef.current?.setOverrideControlSequences({ overrideControlSequences });
+  }, [overrideControlSequences]);
 
   useEffect(() => {
     runtimeRef.current?.setCharacterWidths({ widths: characterWidths });
@@ -308,7 +315,9 @@ export default function TerminalEmulator({
       return () => {};
     }
 
-    const runtime = new TerminalEmulatorRuntime();
+    const runtime = new TerminalEmulatorRuntime({
+      overrideControlSequences: overrideControlSequencesRef.current,
+    });
     runtimeRef.current = runtime;
     runtime.setCallbacks({
       callbacks: {

@@ -14,6 +14,7 @@ import type {
   TerminalEmulatorHandle,
   TerminalFindResult,
 } from "@/components/terminal-emulator-contract";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useTerminalFindShortcut } from "./terminal-find-shortcut";
 
 export interface TerminalPaneFindHandle {
@@ -30,6 +31,8 @@ export const TerminalFind = forwardRef<
     focusTerminal(): void;
   }
 >(function TerminalFind({ terminal, active, focusTerminal }, ref) {
+  const { settings } = useAppSettings();
+  const overrideControlSequences = settings.terminalOverrideControlSequences;
   const { t } = useTranslation();
   const widget = useRef<PaneFindHandle>(null);
   const [open, setOpen] = useState(false);
@@ -59,7 +62,7 @@ export const TerminalFind = forwardRef<
     }),
     [show],
   );
-  useTerminalFindShortcut({ active, onShortcut: show });
+  useTerminalFindShortcut({ active, onShortcut: show, overrideControlSequences });
   const search = useCallback(
     (text: string) => {
       setQuery(text);

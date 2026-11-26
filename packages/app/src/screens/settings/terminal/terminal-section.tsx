@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { FormTextInput } from "@/components/ui/form-field";
 import { parseTerminalScrollbackLines, useAppSettings } from "@/hooks/use-settings";
 
@@ -22,6 +22,12 @@ export function TerminalSection() {
       void updateSettings({ terminalScrollbackLines: nextValue });
     }
   }, [scrollbackValue, settings.terminalScrollbackLines, updateSettings]);
+
+  const changeOverrideControlSequences = useCallback(
+    (terminalOverrideControlSequences: boolean) =>
+      void updateSettings({ terminalOverrideControlSequences }),
+    [updateSettings],
+  );
 
   useEffect(() => {
     setScrollbackValue(String(settings.terminalScrollbackLines));
@@ -47,6 +53,12 @@ export function TerminalSection() {
             accessibilityLabel={t("settings.general.terminalScrollback.accessibilityLabel")}
           />
         </SettingsRow>
+        <SettingsSwitch
+          label={t("settings.general.terminalOverrideControlSequences.label")}
+          hint={t("settings.general.terminalOverrideControlSequences.description")}
+          value={settings.terminalOverrideControlSequences}
+          onValueChange={changeOverrideControlSequences}
+        />
       </SettingsCard>
     </SettingsSection>
   );

@@ -1312,6 +1312,7 @@ function TerminalPaneLive({
             testId="terminal-surface"
             terminalTheme={theme.colors.terminal}
             scrollbackLines={settings.terminalScrollbackLines}
+            overrideControlSequences={settings.terminalOverrideControlSequences}
             fontFamily={terminalFontFamily}
             fontSize={settings.codeFontSize}
             keyboardInset={keyboardInset}
