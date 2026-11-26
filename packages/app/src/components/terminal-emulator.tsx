@@ -108,6 +108,7 @@ interface TerminalEmulatorProps {
   testId?: string;
   xtermTheme?: ITheme;
   scrollbackLines: number;
+  overrideControlSequences?: boolean;
   fontFamily?: string;
   fontSize?: number;
   keyboardInset?: number;
@@ -164,6 +165,7 @@ export default function TerminalEmulator({
     cursor: "#e6e6e6",
   },
   scrollbackLines,
+  overrideControlSequences = true,
   characterWidths,
   fontFamily,
   fontSize,
@@ -195,6 +197,8 @@ export default function TerminalEmulator({
   const fontSizeRef = useRef(fontSize);
   const scrollbackLinesRef = useRef(scrollbackLines);
   scrollbackLinesRef.current = scrollbackLines;
+  const overrideControlSequencesRef = useRef(overrideControlSequences);
+  overrideControlSequencesRef.current = overrideControlSequences;
   const characterWidthsRef = useRef(characterWidths);
   characterWidthsRef.current = characterWidths;
   fontFamilyRef.current = fontFamily;
@@ -332,6 +336,10 @@ export default function TerminalEmulator({
   }, [scrollbackLines]);
 
   useEffect(() => {
+    runtimeRef.current?.setOverrideControlSequences({ overrideControlSequences });
+  }, [overrideControlSequences]);
+
+  useEffect(() => {
     runtimeRef.current?.setCharacterWidths({ widths: characterWidths });
   }, [characterWidths]);
 
@@ -458,7 +466,9 @@ export default function TerminalEmulator({
       return () => {};
     }
 
-    const runtime = new TerminalEmulatorRuntime();
+    const runtime = new TerminalEmulatorRuntime({
+      overrideControlSequences: overrideControlSequencesRef.current,
+    });
     runtimeRef.current = runtime;
     runtime.setCallbacks({
       callbacks: {

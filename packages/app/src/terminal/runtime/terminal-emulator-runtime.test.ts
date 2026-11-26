@@ -207,13 +207,36 @@ describe("terminal-emulator-runtime", () => {
     { isMac: true, ctrlKey: false, metaKey: true, shiftKey: true, opensFind: false },
     { isMac: true, ctrlKey: false, metaKey: true, altKey: true, opensFind: false },
     { isMac: false, ctrlKey: true, metaKey: false, shiftKey: true, opensFind: false },
+    {
+      isMac: false,
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: true,
+      overrideControlSequences: false,
+      opensFind: true,
+    },
+    {
+      isMac: false,
+      ctrlKey: true,
+      metaKey: false,
+      overrideControlSequences: false,
+      opensFind: false,
+    },
     { isMac: false, ctrlKey: true, metaKey: false, altKey: true, opensFind: false },
     { isMac: true, ctrlKey: true, metaKey: true, opensFind: false },
     { isMac: false, ctrlKey: true, metaKey: true, opensFind: false },
   ])(
-    "routes Find with isMac=$isMac ctrl=$ctrlKey meta=$metaKey shift=$shiftKey alt=$altKey",
-    ({ isMac, ctrlKey, metaKey, shiftKey = false, altKey = false, opensFind }) => {
-      const runtime = new TerminalEmulatorRuntime({ isMac });
+    "routes Find with isMac=$isMac ctrl=$ctrlKey meta=$metaKey shift=$shiftKey alt=$altKey override=$overrideControlSequences",
+    ({
+      isMac,
+      ctrlKey,
+      metaKey,
+      shiftKey = false,
+      altKey = false,
+      overrideControlSequences = true,
+      opensFind,
+    }) => {
+      const runtime = new TerminalEmulatorRuntime({ isMac, overrideControlSequences });
       let findRequests = 0;
       let prevented = false;
       let stopped = false;
@@ -658,8 +681,16 @@ describe("terminal-emulator-runtime clipboard shortcuts", () => {
     } satisfies TerminalClipboard;
   }
 
-  function attachKeyHandler(input: { clipboard: TerminalClipboard; selection: string }) {
-    const runtime = new TerminalEmulatorRuntime({ isMac: false }, input.clipboard);
+  function attachKeyHandler(input: {
+    clipboard: TerminalClipboard;
+    selection: string;
+    overrideControlSequences?: boolean;
+  }) {
+    const runtime = new TerminalEmulatorRuntime({
+      isMac: false,
+      clipboard: input.clipboard,
+      overrideControlSequences: input.overrideControlSequences ?? true,
+    });
     let handler: KeyHandler | null = null;
     const paste = vi.fn();
     runtime.attachKeyEventHandler({
@@ -699,7 +730,7 @@ describe("terminal-emulator-runtime clipboard shortcuts", () => {
 
     expect(handler(event)).toBe(false);
     expect(clipboard.writeText).not.toHaveBeenCalled();
-    expect(preventDefault).not.toHaveBeenCalled();
+    expect(preventDefault).toHaveBeenCalled();
   });
 
   it("leaves Ctrl+V to the native paste event without the Clipboard API", () => {
@@ -709,7 +740,7 @@ describe("terminal-emulator-runtime clipboard shortcuts", () => {
 
     expect(handler(event)).toBe(false);
     expect(clipboard.readText).not.toHaveBeenCalled();
-    expect(preventDefault).not.toHaveBeenCalled();
+    expect(preventDefault).toHaveBeenCalled();
     expect(paste).not.toHaveBeenCalled();
   });
 
@@ -730,12 +761,162 @@ describe("terminal-emulator-runtime clipboard shortcuts", () => {
     const copy = ctrlKey("c");
     expect(handler(copy.event)).toBe(false);
     expect(clipboard.writeText).toHaveBeenCalledWith("selected text");
-    expect(copy.preventDefault).not.toHaveBeenCalled();
+    expect(copy.preventDefault).toHaveBeenCalled();
 
     const pasteKey = ctrlKey("v");
     expect(handler(pasteKey.event)).toBe(false);
     expect(pasteKey.preventDefault).toHaveBeenCalledTimes(1);
     expect(clipboard.readText).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(paste).toHaveBeenCalledWith("clipboard text"));
+  });
+
+  it("with overrides off, leaves Ctrl+C and Ctrl+V to the shell", () => {
+    const clipboard = createClipboard(true);
+    const { handler, paste } = attachKeyHandler({
+      clipboard,
+      selection: "selected text",
+      overrideControlSequences: false,
+    });
+
+    const copy = ctrlKey("c");
+    expect(handler(copy.event)).toBe(true);
+    expect(copy.preventDefault).not.toHaveBeenCalled();
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+
+    const pasteKey = ctrlKey("v");
+    expect(handler(pasteKey.event)).toBe(true);
+    expect(pasteKey.preventDefault).not.toHaveBeenCalled();
+    expect(clipboard.readText).not.toHaveBeenCalled();
+    expect(paste).not.toHaveBeenCalled();
+  });
+
+  it("with overrides off, copies on Ctrl+Shift+C and pastes the terminal selection on Shift+Insert", async () => {
+    const clipboard = createClipboard(true);
+    let selection = "selected text";
+    const runtime = new TerminalEmulatorRuntime({
+      isMac: false,
+      clipboard,
+      overrideControlSequences: false,
+    });
+    let handler: KeyHandler | null = null;
+    const paste = vi.fn();
+    runtime.attachKeyEventHandler({
+      attachCustomKeyEventHandler: (next: KeyHandler) => {
+        handler = next;
+      },
+      hasSelection: () => selection.length > 0,
+      getSelection: () => selection,
+      paste,
+      input: vi.fn(),
+      scrollToBottom: vi.fn(),
+    });
+    if (!handler) throw new Error("key handler was not attached");
+
+    const copyEvent = {
+      type: "keydown",
+      key: "C",
+      isComposing: false,
+      ctrlKey: true,
+      shiftKey: true,
+      altKey: false,
+      metaKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    expect((handler as KeyHandler)(copyEvent)).toBe(false);
+    expect(copyEvent.preventDefault).toHaveBeenCalled();
+    expect(clipboard.writeText).toHaveBeenCalledWith("selected text");
+
+    selection = "";
+    clipboard.writeText = vi.fn(async (_text: string) => undefined);
+    const copyWithoutSelection = { ...copyEvent, preventDefault: vi.fn() };
+    expect((handler as KeyHandler)(copyWithoutSelection as unknown as KeyboardEvent)).toBe(true);
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+
+    selection = "selected text";
+    const insert = {
+      type: "keydown",
+      key: "Insert",
+      isComposing: false,
+      ctrlKey: false,
+      shiftKey: true,
+      altKey: false,
+      metaKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    expect((handler as KeyHandler)(insert)).toBe(false);
+    expect(insert.preventDefault).toHaveBeenCalled();
+    expect(paste).toHaveBeenCalledWith("selected text");
+    expect(clipboard.readText).not.toHaveBeenCalled();
+
+    selection = "";
+    paste.mockClear();
+    expect(
+      (handler as KeyHandler)({ ...insert, preventDefault: vi.fn() } as unknown as KeyboardEvent),
+    ).toBe(false);
+    expect(paste).toHaveBeenCalledWith("selected text");
+    expect(clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  it("with overrides on, pastes on Ctrl+V and pastes the terminal selection on Shift+Insert", async () => {
+    const clipboard = createClipboard(true);
+    let selection = "selected text";
+    const runtime = new TerminalEmulatorRuntime({ isMac: false, clipboard });
+    let handler: KeyHandler | null = null;
+    const paste = vi.fn();
+    runtime.attachKeyEventHandler({
+      attachCustomKeyEventHandler: (next: KeyHandler) => {
+        handler = next;
+      },
+      hasSelection: () => selection.length > 0,
+      getSelection: () => selection,
+      paste,
+      input: vi.fn(),
+      scrollToBottom: vi.fn(),
+    });
+    if (!handler) throw new Error("key handler was not attached");
+
+    const pasteKey = ctrlKey("v");
+    expect((handler as KeyHandler)(pasteKey.event)).toBe(false);
+    await vi.waitFor(() => expect(paste).toHaveBeenCalledWith("clipboard text"));
+
+    paste.mockClear();
+    const insert = {
+      type: "keydown",
+      key: "Insert",
+      isComposing: false,
+      ctrlKey: false,
+      shiftKey: true,
+      altKey: false,
+      metaKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    expect((handler as KeyHandler)(insert)).toBe(false);
+    expect(insert.preventDefault).toHaveBeenCalled();
+    expect(paste).toHaveBeenCalledWith("selected text");
+    expect(clipboard.readText).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to the clipboard when Shift+Insert has no terminal selection", async () => {
+    const clipboard = createClipboard(true);
+    const { handler, paste } = attachKeyHandler({ clipboard, selection: "" });
+    const event = {
+      type: "keydown",
+      key: "Insert",
+      isComposing: false,
+      ctrlKey: false,
+      shiftKey: true,
+      altKey: false,
+      metaKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+
+    expect(handler(event)).toBe(false);
+    expect(event.preventDefault).toHaveBeenCalled();
+    await vi.waitFor(() => expect(paste).toHaveBeenCalledWith("clipboard text"));
+    expect(clipboard.readText).toHaveBeenCalledTimes(1);
   });
 });

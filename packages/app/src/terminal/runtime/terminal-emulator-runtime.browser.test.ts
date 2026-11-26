@@ -35,6 +35,9 @@ type BrowserTerminal = TerminalSize & {
   input: (data: string, wasUserInput?: boolean) => void;
   refresh: (start: number, end: number) => void;
   reset: () => void;
+  select: (column: number, row: number, length: number) => void;
+  clearSelection: () => void;
+  getSelection: () => string;
 };
 
 interface MountedTerminal {
@@ -113,6 +116,7 @@ interface CreateTerminalHostInput {
   height: number;
   scrollback?: number;
   isMac?: boolean;
+  overrideControlSequences?: boolean;
 }
 
 /** Text typed into xterm's textarea, as the browser reports a typed character. */
@@ -157,10 +161,13 @@ function createTerminalHost(input: CreateTerminalHostInput): MountedTerminal {
   const openedUrls: string[] = [];
   const clipboard = new FakeClipboard();
   const filePastes: Promise<TerminalFile | null>[] = [];
-  const runtime = new TerminalEmulatorRuntime(
-    input.isMac === undefined ? undefined : { isMac: input.isMac },
+  const runtime = new TerminalEmulatorRuntime({
+    ...(input.isMac === undefined ? {} : { isMac: input.isMac }),
+    ...(input.overrideControlSequences === undefined
+      ? {}
+      : { overrideControlSequences: input.overrideControlSequences }),
     clipboard,
-  );
+  });
   runtime.setCallbacks({
     callbacks: {
       onInput: (data) => {
@@ -544,6 +551,31 @@ describe("terminal emulator runtime in a real browser", () => {
       bytes: new Uint8Array([1, 2, 3]),
     });
     expect(mounted.inputs).toEqual([]);
+  });
+
+  it("pastes the terminal selection and remembers it across repeated Shift+Insert presses", async () => {
+    await page.viewport(900, 600);
+    const mounted = createTerminalHost({ width: 720, height: 360, isMac: false });
+
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, ["hello world"]);
+    const terminal = getBrowserTerminal();
+
+    terminal.select(0, 0, 5);
+    dispatchTerminalKey({ host: mounted.host, key: "Insert", shiftKey: true });
+    await waitFor({ predicate: () => mounted.inputs.length >= 1 });
+    expect(mounted.inputs.at(-1)).toBe("hello");
+    expect(terminal.getSelection()).toBe("");
+
+    dispatchTerminalKey({ host: mounted.host, key: "Insert", shiftKey: true });
+    await waitFor({ predicate: () => mounted.inputs.length >= 2 });
+    expect(mounted.inputs.at(-1)).toBe("hello");
+
+    terminal.select(6, 0, 5);
+    terminal.clearSelection();
+    dispatchTerminalKey({ host: mounted.host, key: "Insert", shiftKey: true });
+    await waitFor({ predicate: () => mounted.inputs.length >= 3 });
+    expect(mounted.inputs.at(-1)).toBe("world");
   });
 
   it("takes file-only paste events at xterm's input before xterm pastes empty text", async () => {
